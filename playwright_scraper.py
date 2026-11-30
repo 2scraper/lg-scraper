@@ -63,7 +63,8 @@ import page_flow
 from captcha_solver import (INJECT_TOKEN_FN, detect_in_html, detect_in_page,
                             reconcile_detections, solve)
 from fingerprint_client import FingerprintError
-from output_writer import dedupe_by_sku, finish_run
+from output_writer import (browser_gone, dedupe_by_sku, failure_stop_reason,
+                           finish_run)
 from product_parser import (SELECTORS, category_from_url, page_url,
                             parse_products, unsupported_locale_reason)
 from proxy_pool import (CDP_CONNECT_ATTEMPTS, CDP_CONNECT_PAUSE_S, CDP_CONNECT_TIMEOUT_S,
@@ -119,6 +120,10 @@ class PageOutcome:
     products: List = field(default_factory=list)
     state: Optional[page_flow.PageState] = None
     load_failed: bool = False
+    # The browser went away while this page was in hand (the remote session
+    # closed, or the local Chromium died): a transport failure, never a block
+    # or an empty page. Set together with load_failed.
+    browser_closed: bool = False
 
     @property
     def ok(self) -> bool:
@@ -418,6 +423,30 @@ def handle_captcha_if_present(page, args, budget) -> bool:
 
 
 def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome:
+    """Fetch, classify and parse one page — see _fetch_page.
+
+    A browser that goes away mid-page (the remote session closed, or the
+    local Chromium died) is a transport failure like a navigation timeout:
+    the page comes back as a failed outcome, and the pages before it keep
+    their rows. Before this, the driver's exception escaped the page loop as
+    a crash (exit 1) with nothing written, or, swallowed by a read, let the
+    dead browser pass for an empty or refused page.
+    """
+    try:
+        return _fetch_page(session, args, pool, page_num, url)
+    except Exception as e:  # noqa: BLE001 — re-raised unless the browser is gone
+        if not browser_gone(e):
+            raise
+        logger.error("The browser closed while page %d was in hand (%s: %s) — "
+                     "recording it as a failed page; pages already read keep "
+                     "their rows.", page_num, type(e).__name__,
+                     redact_secret_patterns((str(e).splitlines() or [""])[0][:200]))
+        outcome = PageOutcome(page_num=page_num, url=url)
+        outcome.load_failed = outcome.browser_closed = True
+        return outcome
+
+
+def _fetch_page(session, args, pool, page_num: int, url: str) -> PageOutcome:
     """Fetch, classify and parse one page.
 
     Never raises for an EXPECTED failure — a timeout, a challenge, a dead exit
@@ -449,6 +478,8 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
                 load_failed = False
                 break
             except (PWTimeout, PWError) as e:
+                if browser_gone(e):
+                    raise   # no retry can reach a closed browser
                 reason = _proxy_failure(e)
                 if reason:
                     exit_failed, load_failed = reason, True
@@ -614,6 +645,10 @@ def _fetch_pages_concurrently(args, pool, specs, concurrency: int):
                                                   page_num, url)
                         with results_lock:
                             results.append(outcome)
+                        if outcome.browser_closed:
+                            # This worker's browser is gone: what is still
+                            # queued is reported unattempted, not failed.
+                            break
                         if outcome.complete_here:
                             logger.info("[%s] page %d is past the end of the "
                                         "listing — stopping dispatch.",
@@ -719,8 +754,7 @@ def scrape(args) -> int:
                 total_results = first.state.total_results
 
             if not first.ok:
-                stop_reason = ("page_load_timeout" if first.load_failed
-                               else f"blocked_{(first.state.vendor if first.state else 'unknown')}")
+                stop_reason = failure_stop_reason(first)
                 blocked = bool(first.state and first.state.policy.blocked)
             elif first.complete_here:
                 stop_reason = ("no_results" if first.state.state == page_flow.EMPTY
@@ -735,8 +769,7 @@ def scrape(args) -> int:
                 addressable = _addressable(first, second)
 
                 if not second.ok:
-                    stop_reason = ("page_load_timeout" if second.load_failed
-                                   else f"blocked_{(second.state.vendor if second.state else 'unknown')}")
+                    stop_reason = failure_stop_reason(second)
                     blocked = bool(second.state and second.state.policy.blocked)
                 elif second.complete_here:
                     stop_reason = "listing_exhausted"
@@ -771,8 +804,7 @@ def scrape(args) -> int:
                             if worst.read_nothing:
                                 stop_reason = page_flow.zero_rows_reason(worst.state)
                             else:
-                                stop_reason = ("page_load_timeout" if worst.load_failed
-                                               else f"blocked_{(worst.state.vendor if worst.state else 'unknown')}")
+                                stop_reason = failure_stop_reason(worst)
                             blocked = any(o.state and o.state.policy.blocked for o in more)
                         elif ran_out:
                             stop_reason = "listing_exhausted"
@@ -788,8 +820,7 @@ def scrape(args) -> int:
                             outcome = _fetch_one_page(session, args, pool, page_num, url)
                             outcomes.append(outcome)
                             if not outcome.ok:
-                                stop_reason = ("page_load_timeout" if outcome.load_failed
-                                               else f"blocked_{(outcome.state.vendor if outcome.state else 'unknown')}")
+                                stop_reason = failure_stop_reason(outcome)
                                 blocked = bool(outcome.state and outcome.state.policy.blocked)
                                 break
                             if outcome.complete_here:

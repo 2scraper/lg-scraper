@@ -232,7 +232,7 @@ What the 2Captcha products are for here:
 | 2 | bad usage — including an unsupported locale, and an exit that fails its preflight |
 | 3 | blocked before parsing (Akamai's 403 / "Access Denied") |
 | 4 | the site itself reported the category empty, or past its end |
-| 5 | no rows, and the content was never obtained: the page or the API did not answer, the page carried no catalogue form, a remote API failed, or a page the site's own count says holds products parsed to none |
+| 5 | no rows, and the content was never obtained: the page or the API did not answer, the browser closed mid-run (`stop_reason: browser_closed`), the page carried no catalogue form, a remote API failed, or a page the site's own count says holds products parsed to none |
 | 6 | partial: some pages gathered, then the run stopped early |
 
 Every run that writes output also writes `<out>.meta.json` with `status`,
