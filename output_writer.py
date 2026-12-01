@@ -32,6 +32,7 @@ makes the day LG turns prices on visible in a diff instead of invisible.
 import csv
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
@@ -222,6 +223,48 @@ EXIT_BLOCKED = 3
 # complete picture, and a consumer that cannot tell the difference will read
 # the pages that were never fetched as products that were delisted.
 EXIT_PARTIAL = 6
+
+
+# What each engine raises once the browser behind it is gone, measured
+# 2026-11-27 by killing a local Chromium under each driver. Over CDP,
+# Playwright still reported page.is_closed() False and browser.is_connected()
+# True afterwards, so the exception is the only reliable sign. A page that is
+# merely navigating raises something else ("page is navigating", "Execution
+# context was destroyed") and stays a quiet retry.
+_BROWSER_GONE_TYPES = ("TargetClosedError", "InvalidSessionIdException",
+                       "BrowserClosed")
+_BROWSER_GONE_RE = re.compile(
+    r"Target page, context or browser has been closed"        # Playwright
+    r"|Session closed\. Most likely the page has been closed"  # pyppeteer
+    r"|Protocol error [\w.]+: Target closed"                   # pyppeteer, call in flight
+    r"|invalid session id")                                    # Selenium
+
+
+class BrowserClosed(RuntimeError):
+    """The browser went away mid-run, told by something other than the
+    exception text (pyppeteer: its CDP connection dropped)."""
+
+
+def browser_gone(exc: BaseException) -> bool:
+    """True when `exc` means the browser itself is gone, not a busy page.
+
+    A closed browser is a transport failure: the page in hand is recorded as
+    failed, and the rows of the pages before it are kept (exit 6) — or, with
+    none yet, the run is exit 5. Before this, the driver's exception escaped
+    the page loop as a crash (exit 1) and threw those rows away.
+    """
+    return (type(exc).__name__ in _BROWSER_GONE_TYPES
+            or bool(_BROWSER_GONE_RE.search(str(exc))))
+
+
+def failure_stop_reason(outcome) -> str:
+    """Why a page that is not `ok` yielded no data, as a `stop_reason`.
+    One mapping for the three engines' four kinds of call site."""
+    if getattr(outcome, "browser_closed", False):
+        return "browser_closed"
+    if outcome.load_failed:
+        return "page_load_timeout"
+    return f"blocked_{(outcome.state.vendor if outcome.state else 'unknown')}"
 
 
 def write_run_meta(out_prefix: str, meta: dict) -> str:

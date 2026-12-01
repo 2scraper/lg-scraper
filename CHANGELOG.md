@@ -7,6 +7,13 @@ means fixes, not that every flag is frozen.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A browser that closes mid-run no longer crashes the run or throws away its rows.**
+  > Behaviour change: such a run now exits **6** (partial: the products gathered before it are written, the page it closed on is in `pages_failed`) or **5** (no product yet), with `stop_reason: browser_closed`, instead of **1** (crash).
+
+  Measured 2026-11-30 by killing a local Chromium 1.5 s after the page-1 navigation: Playwright's `TargetClosedError` and Selenium's "invalid session id" escaped the page loop as a crash. pyppeteer already exited 5, but only after reading the dead page as one that had not painted (`page_not_painted`, after a further 15 s wait). All three engines now record a closed browser as a failed page, with no retry against it; pyppeteer's page reads are bounded (15 s) and check the connection. A page that is only navigating is still waited out as before.
+
 ### Changed
 
 - CI only: the offline-checks job runs on `ubuntu-24.04` instead of `ubuntu-latest`, which moved to Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build. 3.9 stays the supported floor.
