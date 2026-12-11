@@ -16,6 +16,7 @@ means fixes, not that every flag is frozen.
 
 ### Changed
 
+- Dependencies: `soupsieve` 2.10 -> 4.1.4 on Python 3.11.5+ in every lock (CVE-2026-126190, -126191, -126193; fixed in 3.0.2 and 4.0.0, which require Python 3.11.5+). On older Pythons the locks keep 2.8.4 (3.9) and 2.10 (3.10 to 3.11.4): no fixed release installs there. In the CI tooling lock only, `filelock` 4.2.9 -> 4.5.0 on Python 3.11+ for its advisories (fixed in 4.3.0). No other pins moved.
 - CI only: the offline-checks job runs on `ubuntu-24.04` instead of `ubuntu-latest`, which moved to Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build. 3.9 stays the supported floor.
 - Dependencies: `certifi` 2026.7.22 -> 2026.10.23 in every lock (PYSEC-2026-4320, fixed in 2026.10.18). In the CI tooling lock only, `filelock` 4.0.3 -> 4.2.9 on Python 3.11+ (4.1.0 on 3.10, the newest release that supports it) and `msgpack` 1.2.2 -> 1.2.4, both dependencies of `pip-audit`. No other pins moved.
 - CI only: the canary now runs weekly (Mondays 06:23 UTC) and on a manual dispatch, with its optional secret `LG_PROXY` passed on every run; the daily schedule is removed.
